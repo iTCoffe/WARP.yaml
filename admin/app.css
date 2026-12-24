@@ -1937,6 +1937,163 @@ html[data-theme="dark"] .theme-toggle .icon-moon {
     color: var(--accent);
 }
 
+/* ------------------------------ 条款同意区 ------------------------------ */
+/* 只在需要用户同意 Cloudflare WARP 条款的确认弹窗里出现（初始化注册），
+   其它确认弹窗由 JS 把 #modal-consent 置为 hidden，样式上不再占位 */
+
+.consent-box {
+    padding: 12px 14px;
+    margin-bottom: 18px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--accent-softer);
+}
+
+/* hidden 属性优先于块级布局：避免任何 display 声明把它顶出来 */
+.consent-box[hidden] {
+    display: none;
+}
+
+.consent-title {
+    margin: 0 0 8px;
+    color: var(--ink-2);
+    font-size: 11.5px;
+    font-weight: 650;
+    line-height: 1.4;
+    letter-spacing: 0.02em;
+}
+
+.consent-points {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0 0 11px;
+    padding: 0;
+    list-style: none;
+    color: var(--muted);
+    font-size: 12.5px;
+    line-height: 1.55;
+}
+
+.consent-points li {
+    position: relative;
+    padding-left: 12px;
+    overflow-wrap: anywhere;
+}
+
+/* 小圆点用伪元素画，避免依赖符号字形在窄屏下换行错位 */
+.consent-points li::before {
+    content: "";
+    position: absolute;
+    top: 8px;
+    left: 1px;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: var(--faint);
+}
+
+.consent-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 14px;
+    margin: 0 0 12px;
+}
+
+.consent-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 26px;
+    padding: 3px 10px;
+    border: 1px solid var(--line-strong);
+    border-radius: 9px;
+    background: var(--surface);
+    color: var(--accent);
+    font-size: 12px;
+    line-height: 1.4;
+    text-decoration: none;
+    transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.consent-link .icon {
+    flex: none;
+    width: 13px;
+    height: 13px;
+}
+
+.consent-link:hover,
+.consent-link:focus-visible {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+    text-decoration: none;
+}
+
+.consent-link:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+.consent-check {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    padding: 9px 11px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface-2);
+    color: var(--ink-2);
+    font-size: 12.5px;
+    line-height: 1.55;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.consent-check:hover {
+    border-color: var(--line-strong);
+    background: var(--surface);
+}
+
+.consent-checkbox {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    margin: 2px 0 0;
+    accent-color: var(--accent);
+    cursor: pointer;
+}
+
+.consent-checkbox:hover {
+    accent-color: var(--accent-strong);
+}
+
+.consent-checkbox:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+.consent-checkbox:disabled {
+    cursor: default;
+    opacity: 0.5;
+}
+
+/* 已勾选：整行高亮，明确表达「同意已生效」（:has 不支持时仅少一层高亮，不影响功能） */
+.consent-check:has(.consent-checkbox:checked) {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+}
+
+.consent-check-text {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+/* 未勾选同意时的确认按钮是「待同意」而非「执行中」，不沿用 .btn:disabled 的进行中光标 */
+.modal.is-consent-gated .modal-actions .btn-primary:disabled {
+    cursor: not-allowed;
+}
+
 .modal-actions {
     display: flex;
     align-items: center;
@@ -2869,6 +3026,35 @@ html[data-theme="dark"] .theme-toggle .icon-moon {
         min-height: 46px;
         padding: 0 10px;
         font-size: 13px;
+    }
+
+    /* 窄屏：同意区收紧留白，官方链接各占一行，避免文字被挤压溢出 */
+    .consent-box {
+        padding: 11px 12px;
+        margin-bottom: 14px;
+    }
+
+    .consent-points {
+        font-size: 12px;
+    }
+
+    .consent-links {
+        gap: 7px 10px;
+    }
+
+    .consent-link {
+        width: 100%;
+    }
+
+    .consent-link span {
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+
+    .consent-check {
+        padding: 8px 10px;
+        font-size: 12px;
     }
 
     .wf-summary {
