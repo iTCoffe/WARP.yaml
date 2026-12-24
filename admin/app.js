@@ -110,6 +110,8 @@
         modalImpact: $("modal-impact"),
         modalImpactTitle: $("modal-impact-title"),
         modalImpactList: $("modal-impact-list"),
+        modalConsent: $("modal-consent"),
+        modalConsentCheck: $("modal-consent-check"),
         modalCancel: $("modal-cancel"),
         modalConfirm: $("modal-confirm"),
 
@@ -948,7 +950,32 @@
 
     /* ------------------------------ 确认弹窗 ------------------------------ */
 
-    var modalState = { resolve: null, lastFocus: null, closeTimer: null };
+    /* consented：用户是否已在本次弹窗里勾选同意条款（纯前端布尔标记，只用于放行确认按钮）；
+     * requireConsent：本次弹窗是否要求同意条款；每次打开都会重置，见 resetConsent。
+     * 注意：「同意与否」仅在前端判断，不随 /api/reg 请求发送（线上后端由用户自行更新，
+     * 前端不得改变请求契约，见 registerStage 的请求体只有 {stage}）。 */
+    var modalState = {
+        resolve: null,
+        lastFocus: null,
+        closeTimer: null,
+        requireConsent: false,
+        consented: false
+    };
+
+    /**
+     * 重置条款同意区：按需显隐并清空上一次的勾选状态。
+     * 每次 openConfirm 都调用，保证重新打开时复选框一定是未勾选、
+     * 确认按钮在需要同意时一定是禁用态（不残留上次的同意结果）。
+     * @param {boolean} required 本次弹窗是否要求用户同意 Cloudflare WARP 条款
+     */
+    function resetConsent(required) {
+        modalState.requireConsent = !!required;
+        modalState.consented = false;
+        if (el.modalConsent) el.modalConsent.hidden = !required;
+        if (el.modalConsentCheck) el.modalConsentCheck.checked = false;
+        // 仅用于把「待同意」禁用态与「执行中」禁用态的鼠标反馈区分开（见 app.css）
+        if (el.modal) el.modal.classList.toggle("is-consent-gated", !!required);
+    }
 
     /* 可聚焦节点：显式用 a[href] 而不是 [href]，否则会命中 SVG 里的 <use href>（不可聚焦，
      * 把焦点送进去会直接掉到 body，焦点陷阱就失效了）。 */
@@ -984,7 +1011,10 @@
      * 打开确认弹窗并等待用户选择（不用原生 confirm）。
      * @param {{kicker?: string, icon?: string, iconClass?: string, title?: string, desc?: string,
      *          impactTitle?: string, impact?: Array<{text: string, icon?: string, tone?: string}>,
-     *          confirmText?: string, confirmClass?: string, cancelText?: string}} opts
+     *          confirmText?: string, confirmClass?: string, cancelText?: string,
+     *          requireConsent?: boolean}} opts
+     *        requireConsent=true 时显示「Cloudflare 1.1.1.1/WARP 条款同意区」，
+     *        未勾选同意前确认按钮保持禁用；勾选结果只记在 modalState.consented（纯前端判断）。
      * @returns {Promise<boolean>} true = 确认，false = 取消 / 关闭
      */
     function openConfirm(opts) {
@@ -998,6 +1028,9 @@
             modalState.lastFocus = document.activeElement && typeof document.activeElement.focus === "function"
                 ? document.activeElement : null;
             modalState.resolve = resolve;
+
+            // 条款同意区：每次打开都先重置（复选框未勾选、不残留上次的同意状态）
+            resetConsent(!!opts.requireConsent);
 
             el.modalKicker.textContent = opts.kicker || "Confirm";
             el.modalTitle.textContent = opts.title || "确认操作";
@@ -1019,7 +1052,8 @@
             el.modalCancel.textContent = opts.cancelText || "取消";
             el.modalConfirm.textContent = opts.confirmText || "确认";
             setClass(el.modalConfirm, "btn " + (opts.confirmClass || "btn-primary"));
-            el.modalConfirm.disabled = false;
+            // 需要同意条款时确认按钮初始禁用，勾选后由复选框的 change 处理器启用
+            el.modalConfirm.disabled = modalState.requireConsent;
             el.modalCancel.disabled = false;
             el.modalClose.disabled = false;
 
@@ -1038,6 +1072,8 @@
 
     function closeModal(confirmed) {
         if (!modalState.resolve) return;
+        // 未勾选同意条款时不允许确认（按钮已禁用，这里再兜一层：回车 / 脚本触发也拦住）
+        if (confirmed && modalState.requireConsent && !modalState.consented) return;
         var resolve = modalState.resolve;
         modalState.resolve = null;
         var lastFocus = modalState.lastFocus;
@@ -1066,6 +1102,14 @@
         el.modalBackdrop.addEventListener("mousedown", function (ev) {
             if (ev.target === el.modalBackdrop) closeModal(false);
         });
+        // 条款同意：勾选时记为已同意并解锁确认按钮，取消勾选则重新禁用（仅前端状态，不发送到后端）
+        if (el.modalConsentCheck) {
+            el.modalConsentCheck.addEventListener("change", function () {
+                var checked = !!el.modalConsentCheck.checked;
+                modalState.consented = !!(checked && modalState.requireConsent);
+                el.modalConfirm.disabled = modalState.requireConsent ? !checked : false;
+            });
+        }
         document.addEventListener("keydown", function (ev) {
             if (!modalState.resolve) return;
             if (ev.key === "Escape") {
@@ -1288,7 +1332,7 @@
      * 注册单个阶段（POST /api/reg，body 只有 {stage}）。
      * 失败时把 error / tries 逐条写进日志，并抛出**原始失败原因**（不重复包前缀），
      * 由 autoInit 统一标记步骤 error 并拼成「WireGuard：<原因>」这样的汇总文案。
-     * 注册链路细节由后端决定，这里只传阶段名。
+     * 注册链路细节由后端决定，这里只传阶段名；条款同意仅在前端判断，不随请求发送。
      * @param {"wg"|"masque"} stage
      * @returns {Promise<any>} /api/reg 响应体
      */
@@ -1512,9 +1556,10 @@
                     { text: "已导入的客户端需要重新拉取订阅", icon: "i-refresh", tone: "is-accent" },
                     { text: "流程约需 10–40 秒，取决于注册服务响应速度", icon: "i-clock", tone: "" }
                 ],
-                confirmText: "开始重新初始化",
+                confirmText: "重新初始化",
                 confirmClass: "btn-primary",
-                cancelText: "取消"
+                cancelText: "取消",
+                requireConsent: true
             });
             if (!ok) return;
             stages = ["wg", "masque"];
@@ -1536,7 +1581,8 @@
                 ],
                 confirmText: "开始初始化",
                 confirmClass: "btn-primary",
-                cancelText: "取消"
+                cancelText: "取消",
+                requireConsent: true
             });
             if (!ok) return;
         }
