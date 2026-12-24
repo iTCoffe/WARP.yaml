@@ -95,7 +95,7 @@
             <!-- 页头：状态胶囊与标题同一行组 -->
             <header class="page-head">
                 <div class="title-row">
-                    <p class="eyebrow">Cloudflare.WARP / CONSOLE</p>
+                    <p class="eyebrow">WARP.YAML / CONSOLE</p>
                     <span class="status-pill" id="global-status" role="status">
                         <span class="live-dot" aria-hidden="true"></span>
                         <span id="global-status-text">正在读取状态…</span>
@@ -389,9 +389,9 @@
 
         <footer class="page-foot">
             <div class="foot-brand">
-                <span>Cloudflare.WARP</span>
+                <span>WARP.yaml</span>
                 <span class="dot-sep" aria-hidden="true"></span>
-                <span>WARP → 订阅生成</span>
+                <span>WARP → mihomo 订阅生成</span>
             </div>
             <div class="foot-links">
                 <a class="foot-link" href="https://github.com/iTCoffe/Warp.yaml" target="_blank" rel="noopener noreferrer">
@@ -423,6 +423,32 @@
         <div class="impact-box" id="modal-impact">
             <p class="impact-title" id="modal-impact-title">影响范围</p>
             <ul class="impact-list" id="modal-impact-list"></ul>
+        </div>
+        <!-- 条款同意区：仅初始化注册类确认弹窗展示（openConfirm({requireConsent:true})），
+             其它确认弹窗保持隐藏，避免用户对无关操作做出「已同意条款」的意思表示 -->
+        <div class="consent-box" id="modal-consent" hidden>
+            <p class="consent-title">Cloudflare 1.1.1.1/WARP 条款同意</p>
+            <ul class="consent-points">
+                <li>初始化会为设备生成 WireGuard / MASQUE 配置，导入客户端后由 VPN 接管并加密设备的网络流量。</li>
+                <li>注册会向 Cloudflare 的 WARP 注册服务申请设备凭证，并把凭证保存到本实例存储，用于生成订阅链接。</li>
+                <li>官方条款与隐私政策仅有英文原版，中文仅为要点摘要，不构成条文改写；请以官网原文为准。</li>
+            </ul>
+            <p class="consent-links">
+                <a class="consent-link" href="https://www.cloudflare.com/application/terms/" target="_blank" rel="noopener noreferrer">
+                    <svg class="icon" aria-hidden="true"><use href="#i-link"></use></svg>
+                    <span>应用程序服务条款</span>
+                    <svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg>
+                </a>
+                <a class="consent-link" href="https://www.cloudflare.com/application/privacypolicy/" target="_blank" rel="noopener noreferrer">
+                    <svg class="icon" aria-hidden="true"><use href="#i-link"></use></svg>
+                    <span>应用程序隐私政策</span>
+                    <svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg>
+                </a>
+            </p>
+            <label class="consent-check" for="modal-consent-check">
+                <input class="consent-checkbox" id="modal-consent-check" type="checkbox">
+                <span class="consent-check-text">我已阅读并同意 Cloudflare 1.1.1.1/WARP 的应用程序服务条款与隐私政策</span>
+            </label>
         </div>
         <div class="modal-actions">
             <button class="btn" id="modal-cancel" type="button">取消</button>
