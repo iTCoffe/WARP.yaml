@@ -1,6 +1,6 @@
 /* =============================================================================
  * WARP訂閱管理面板 — WARP -> 訂閱生成（Cloudflare Workers / Pages 單檔後端）
- * 修復版：補回 reserved 鏈路、支援單邊註冊、KV 寫入檢查、SNI 穩定化
+ * 合併版：你的版本（保留全部修復）+ 別人的 KV 內存緩存層 + 內存登錄限流
  * ========================================================================== */
 
 /* ------------------------------ 1. 常數 ------------------------------ */
@@ -31,13 +31,15 @@ const EDGE_PUBLIC_KEY_FALLBACK =
 const KV_WG = "warp:wg:v1";
 const KV_MASQUE = "warp:masque:v1";
 const KV_SUB_TOKEN = "auth:subToken";
-const KV_AUTH_FAIL = "auth:fail:";
 const KV_VPNGATE = "vpngate:pool:v2";
+// 註：KV_AUTH_FAIL 已廢棄，登錄失敗計數改為 isolate 級內存 Map（見第 11.1 節），
+// 本版本對 auth:fail:* 不再有任何讀 / 寫 / 刪操作。
 
 const COOKIE_NAME = "warp_auth";
-const COOKIE_MAX_AGE = 2592000;
-const LOGIN_FAIL_LIMIT = 10;
-const LOGIN_FAIL_TTL = 600;
+const COOKIE_MAX_AGE = 2592000;          // 30 天
+const LOGIN_FAIL_LIMIT = 5;              // 同一 IP 連續失敗上限（isolate 級內存計數）
+const LOGIN_FAIL_TTL = 600;              // 失敗計數窗口（秒，滑動）
+const LOGIN_FAIL_STORE_MAX = 4096;       // 內存計數條目上限，防偽造 IP 打爆內存
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const TEXT_HEADERS = { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" };
@@ -152,13 +154,137 @@ function safeEqual(a, b) {
     return diff === 0;
 }
 
+/* ------------------------- 3.1 KV 內存緩存層 ------------------------- */
+
+const KV_CACHE_KEYS = new Set([KV_WG, KV_MASQUE]);
+const KV_CACHE_TTL_MS = 300000;
+const KV_CACHE_TTL_MAX_MS = 300000;
+
+const KV_CACHE_STORE = new WeakMap();
+const KV_CACHE_INFLIGHT = new WeakMap();
+
+function isKvCacheHost(v) {
+    return !!v && (typeof v === "object" || typeof v === "function");
+}
+
+function kvCacheTtlMs(env) {
+    const raw = env ? env.KV_CACHE_TTL : undefined;
+    if (typeof raw === "number") {
+        if (!Number.isFinite(raw)) return KV_CACHE_TTL_MS;
+        return raw > 0 ? Math.min(raw * 1000, KV_CACHE_TTL_MAX_MS) : 0;
+    }
+    if (typeof raw === "string") {
+        const s = raw.trim();
+        if (!s) return KV_CACHE_TTL_MS;
+        const n = Number(s);
+        if (!Number.isFinite(n)) return KV_CACHE_TTL_MS;
+        return n > 0 ? Math.min(n * 1000, KV_CACHE_TTL_MAX_MS) : 0;
+    }
+    return KV_CACHE_TTL_MS;
+}
+
+function isKvCacheKey(key) {
+    return KV_CACHE_KEYS.has(String(key));
+}
+
+function kvCacheHolder(kv) {
+    let holder = KV_CACHE_STORE.get(kv);
+    if (!holder) {
+        holder = { map: new Map(), version: 0 };
+        KV_CACHE_STORE.set(kv, holder);
+    }
+    return holder;
+}
+
+function kvInflightOf(kv) {
+    let table = KV_CACHE_INFLIGHT.get(kv);
+    if (!table) {
+        table = new Map();
+        KV_CACHE_INFLIGHT.set(kv, table);
+    }
+    return table;
+}
+
+function cloneKvCachedValue(value) {
+    if (!value || typeof value !== "object") return value;
+    if (Array.isArray(value)) return value.slice();
+    const copy = { ...value };
+    if (Array.isArray(copy.nodes)) copy.nodes = copy.nodes.slice();
+    return copy;
+}
+
+async function kvReadJsonDirect(env, key) {
+    const raw = await env.KV.get(key);
+    if (!raw) return null;
+    try {
+        const obj = JSON.parse(raw);
+        return obj && typeof obj === "object" ? obj : null;
+    } catch {
+        return null;
+    }
+}
+
+async function kvGetJsonCached(env, key) {
+    const kv = env && env.KV;
+    const ttlMs = kvCacheTtlMs(env);
+    if (ttlMs <= 0 || !isKvCacheKey(key) || !isKvCacheHost(kv)) {
+        return cloneKvCachedValue(await kvReadJsonDirect(env, key));
+    }
+    const holder = kvCacheHolder(kv);
+    const hit = holder.map.get(key);
+    if (hit && hit.expireAt > Date.now()) return cloneKvCachedValue(hit.value);
+
+    const inflight = kvInflightOf(kv);
+    const pending = inflight.get(key);
+    if (pending) return cloneKvCachedValue(await pending);
+
+    const versionAtStart = holder.version;
+    const task = (async () => {
+        const value = await kvReadJsonDirect(env, key);
+        if (value !== null && holder.version === versionAtStart) {
+            const ttl = kvCacheTtlMs(env);
+            if (ttl > 0) holder.map.set(key, { value, expireAt: Date.now() + ttl });
+        }
+        return value;
+    })();
+    inflight.set(key, task);
+    try {
+        return cloneKvCachedValue(await task);
+    } finally {
+        if (inflight.get(key) === task) inflight.delete(key);
+    }
+}
+
+function kvCacheWriteThrough(env, key, value) {
+    const kv = env && env.KV;
+    const ttlMs = kvCacheTtlMs(env);
+    if (ttlMs <= 0 || !isKvCacheKey(key) || !isKvCacheHost(kv)) return;
+    if (!value || typeof value !== "object") return;
+    const holder = kvCacheHolder(kv);
+    holder.map.set(key, { value: cloneKvCachedValue(value), expireAt: Date.now() + ttlMs });
+    holder.version += 1;
+}
+
+function clearKvCache(kv, key) {
+    if (!isKvCacheHost(kv)) return;
+    const holder = KV_CACHE_STORE.get(kv);
+    const inflight = KV_CACHE_INFLIGHT.get(kv);
+    const all = key === undefined || key === null || key === "";
+    if (holder) {
+        if (all) holder.map.clear();
+        else holder.map.delete(String(key));
+        holder.version += 1;
+    }
+    if (inflight) {
+        if (all) inflight.clear();
+        else inflight.delete(String(key));
+    }
+}
+
 async function kvJson(env, key) {
     if (!env || !env.KV) return null;
     try {
-        const raw = await env.KV.get(key);
-        if (!raw) return null;
-        const obj = JSON.parse(raw);
-        return obj && typeof obj === "object" ? obj : null;
+        return await kvGetJsonCached(env, key);
     } catch {
         return null;
     }
@@ -168,10 +294,11 @@ async function kvPutJson(env, key, value, options) {
     if (!env || !env.KV) return false;
     try {
         await env.KV.put(key, JSON.stringify(value), options);
-        return true;
     } catch {
         return false;
     }
+    kvCacheWriteThrough(env, key, value);
+    return true;
 }
 
 function errText(e) {
@@ -253,16 +380,11 @@ function uniqueSubToken(env, host, ua, previous) {
 
 async function readSubTokenRecord(env) {
     if (!env || !env.KV) return { token: "", ts: 0 };
-    const raw = await env.KV.get(KV_SUB_TOKEN);
-    if (!raw) return { token: "", ts: 0 };
-    try {
-        const obj = JSON.parse(raw);
-        const token = obj && typeof obj.token === "string" ? obj.token : "";
-        const ts = obj && Number.isFinite(obj.ts) ? obj.ts : 0;
-        return { token, ts };
-    } catch {
-        return { token: "", ts: 0 };
-    }
+    const obj = await kvReadJsonDirect(env, KV_SUB_TOKEN);
+    if (!obj) return { token: "", ts: 0 };
+    const token = typeof obj.token === "string" ? obj.token : "";
+    const ts = Number.isFinite(obj.ts) ? obj.ts : 0;
+    return { token, ts };
 }
 
 async function ensureSubToken(env, host, ua) {
@@ -276,14 +398,9 @@ async function ensureSubToken(env, host, ua) {
 
 async function readSubToken(env) {
     if (!env || !env.KV) return "";
-    const raw = await env.KV.get(KV_SUB_TOKEN);
-    if (!raw) return "";
-    try {
-        const obj = JSON.parse(raw);
-        return obj && typeof obj.token === "string" ? obj.token : "";
-    } catch {
-        return "";
-    }
+    const obj = await kvReadJsonDirect(env, KV_SUB_TOKEN);
+    if (!obj) return "";
+    return typeof obj.token === "string" ? obj.token : "";
 }
 
 function maskToken(token) {
@@ -500,7 +617,7 @@ async function regCall(path, method, body, token, stats) {
             : `註冊服務暫時無法使用，請稍後重試（已嘗試 ${attempts} 次）`);
 }
 
-/* ---- reserved 鏈路（修復：從 config.client_id 解出 WireGuard 3 位元組 reserved） ---- */
+/* ---- reserved 鏈路 ---- */
 
 const WG_RESERVED_FALLBACK = [0, 0, 0];
 
@@ -723,7 +840,7 @@ async function handleReg(env, request) {
     return json(body);
 }
 
-/* ---- SNI 穩定化：同一節點每次訂閱 SNI 一致 ---- */
+/* ---- SNI 穩定化 ---- */
 
 const SNI_DOMAINS = [
     "www.temu.com", "m.temu.com", "app.temu.com", "share.temu.com",
@@ -2084,12 +2201,43 @@ function fallbackLoginHtml() {
  * 11. 介面實作
  * ========================================================================== */
 
+/* ------------------------- 11.1 登錄失敗計數（isolate 級內存） ------------------------- */
+
+const LOGIN_FAIL_STORE = new Map();   // ip -> { count, expireAt }
+
+function loginFailGet(ip, now) {
+    const entry = LOGIN_FAIL_STORE.get(ip);
+    if (!entry) return 0;
+    if (entry.expireAt <= now) {
+        LOGIN_FAIL_STORE.delete(ip);
+        return 0;
+    }
+    return entry.count;
+}
+
+function loginFailBump(ip, now) {
+    const entry = LOGIN_FAIL_STORE.get(ip);
+    if (entry && entry.expireAt > now) {
+        entry.count += 1;
+        entry.expireAt = now + LOGIN_FAIL_TTL * 1000;
+    } else {
+        if (LOGIN_FAIL_STORE.size >= LOGIN_FAIL_STORE_MAX) {
+            const oldest = LOGIN_FAIL_STORE.keys().next().value;
+            if (oldest !== undefined) LOGIN_FAIL_STORE.delete(oldest);
+        }
+        LOGIN_FAIL_STORE.set(ip, { count: 1, expireAt: now + LOGIN_FAIL_TTL * 1000 });
+    }
+}
+
+function loginFailClear(ip) {
+    LOGIN_FAIL_STORE.delete(ip);
+}
+
 async function handleLogin(request, env, host, ua) {
     if (request.method !== "POST") return json({ ok: false, error: "請用 POST" }, 405);
     const ip = request.headers.get("cf-connecting-ip") || "unknown";
-    const failKey = `${KV_AUTH_FAIL}${ip}`;
-    let fails = 0;
-    try { fails = Number(await env.KV.get(failKey)) || 0; } catch { fails = 0; }
+    const now = Date.now();
+    const fails = loginFailGet(ip, now);
     if (fails >= LOGIN_FAIL_LIMIT) return json({ ok: false, error: "嘗試次數過多，請 10 分鐘後再試" }, 429);
     let payload = {};
     try { payload = await request.json(); } catch { payload = {}; }
@@ -2097,10 +2245,10 @@ async function handleLogin(request, env, host, ua) {
     const expect = authKey(env, host, ua);
     const candidate = md5(password + host + ua);
     if (!password || !safeEqual(candidate, expect)) {
-        try { await env.KV.put(failKey, String(fails + 1), { expirationTtl: LOGIN_FAIL_TTL }); } catch { /* 忽略 */ }
+        loginFailBump(ip, now);
         return json({ ok: false, error: "密碼錯誤" }, 401);
     }
-    try { await env.KV.delete(failKey); } catch { /* 忽略 */ }
+    loginFailClear(ip);
     const headers = new Headers(JSON_HEADERS);
     headers.set("set-cookie", sessionCookie(expect, COOKIE_MAX_AGE));
     return new Response(JSON.stringify({ ok: true, key: expect }), { status: 200, headers });
