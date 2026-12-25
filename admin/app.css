@@ -1474,22 +1474,6 @@ html[data-theme="dark"] .theme-toggle .icon-moon {
     font-size: 12.5px;
 }
 
-.cred-note {
-    display: flex;
-    align-items: flex-start;
-    gap: 7px;
-    margin: 14px 0 0;
-    color: var(--faint);
-    font-size: 11.5px;
-    line-height: 1.55;
-}
-
-.cred-note .icon {
-    width: 14px;
-    height: 14px;
-    margin-top: 2px;
-}
-
 .cred-actions {
     display: flex;
     align-items: center;
